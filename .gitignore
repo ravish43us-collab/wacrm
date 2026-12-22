@@ -44,3 +44,6 @@ next-env.d.ts
 
 # supabase
 supabase/.temp/
+
+# Python (kb extractor)
+__pycache__/

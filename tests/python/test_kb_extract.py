@@ -39,6 +39,15 @@ FIXTURE_HTML = """
       <tr><td>Gear</td><td>3</td></tr>
     </table>
     <img src="/gear.png" alt="Gear photo">
+    <section>
+      <h2>What Our Customers Say</h2>
+      <div class="testimonials slider">
+        <div class="review"><p>REVIEWJUNK absolutely amazing</p>
+        <div class="star-rating">5 Star Rating</div></div>
+      </div>
+    </section>
+    <div class="customer-reviews"><p>CLASSREVIEWJUNK bought it twice</p></div>
+    <p>After reviews content stays.</p>
   </main>
   <footer>FOOTERJUNK</footer>
 </body>
@@ -73,6 +82,16 @@ class TestExtractPage(unittest.TestCase):
         self.assertIn("| Gear | 3 |", md)
         self.assertIn("**widget**", md)
         self.assertIn("[other docs](https://example.com/docs/other)", md)
+
+    def test_customer_reviews_removed(self):
+        md = self.result["markdown"]
+        self.assertNotIn("REVIEWJUNK", md)
+        self.assertNotIn("CLASSREVIEWJUNK", md)
+        self.assertNotIn("What Our Customers Say", md)
+        self.assertNotIn("5 Star Rating", md)
+        # Content around the review section survives.
+        self.assertIn("After reviews content stays.", md)
+        self.assertIn("## Install", md)
 
     def test_images_are_dropped(self):
         self.assertNotIn("![", self.result["markdown"])

@@ -597,11 +597,12 @@ export async function scanWebsite(
   }
 
   const seen = new Set<string>([startUrl])
+  const fetchedFinalUrls = new Set<string>()
   const pages: ScannedPage[] = []
   const skipped: ScannedPage[] = []
   const enqueue = (candidate: string): string | null => {
     const normalized = normalizeUrl(candidate)
-    if (!normalized || seen.has(normalized)) return normalized
+    if (!normalized || seen.has(normalized)) return null
     seen.add(normalized)
     const policy = blockedByPolicy(normalized)
     if (policy) {
@@ -652,6 +653,11 @@ export async function scanWebsite(
     const results = await mapWithConcurrency(batch, 4, (u) => fetchAndExtract(u, opts))
     const nextLevel: string[] = []
     for (const { page, extracted } of results) {
+      // Dedupe by final URL: host aliases (www ↔ apex redirects) can
+      // fetch the same page under two requested URLs in one batch.
+      if (fetchedFinalUrls.has(page.url)) continue
+      fetchedFinalUrls.add(page.url)
+      seen.add(page.url)
       pages.push(page)
       if (extracted && depth < maxDepth) {
         for (const link of extracted.links) {

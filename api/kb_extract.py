@@ -15,6 +15,10 @@ On Vercel it is served at /api/kb_extract (handler class below).
 Extraction choices (stated deliberately):
 - Images are dropped entirely (tags removed before conversion);
   alt text is not kept as Markdown — KB retrieval is text-only.
+- Customer reviews/testimonials are dropped (sections headed
+  "Customer Reviews" / "What Our Customers Say" / "Testimonials",
+  review-classed blocks, and schema.org Review markup) — ratings
+  copy is not knowledge content for retrieval.
 - BeautifulSoup does not execute JavaScript; JS-rendered shells
   extract to near-empty Markdown and the caller marks them skipped.
 """
@@ -43,7 +47,19 @@ DROP_TAGS = [
 CHROME_TOKEN_RE = re.compile(
     r"(^|[-_\s])(nav|navbar|navigation|menu|sidebar|side-nav|sidenav|"
     r"breadcrumb|breadcrumbs|cookie|consent|popup|modal|banner|"
-    r"header|footer)([-_\s]|$)",
+    r"header|footer|testimonials?|reviews?|ratings?|star[-_]?ratings?)([-_\s]|$)",
+    re.IGNORECASE,
+)
+
+# Headings that introduce a customer-review section. The whole
+# enclosing <section> goes when present (the common shape: a
+# dedicated reviews band), otherwise the heading block plus its
+# following siblings up to the next heading.
+REVIEW_HEADING_RE = re.compile(
+    r"(customer|client)['’]?\s+reviews?"
+    r"|testimonials?"
+    r"|what\s+our\s+(customers|clients)\s+say"
+    r"|rated\s+by\s+our\s+(customers|clients)",
     re.IGNORECASE,
 )
 CHROME_ROLES = {"navigation", "banner", "contentinfo", "complementary", "search"}
@@ -59,6 +75,8 @@ def _is_hidden(tag) -> bool:
 
 
 def _is_chrome(tag) -> bool:
+    if re.search(r"/Review|AggregateRating", tag.get("itemtype") or ""):
+        return True
     role = (tag.get("role") or "").lower()
     if role in CHROME_ROLES:
         return True
@@ -66,6 +84,30 @@ def _is_chrome(tag) -> bool:
         [tag.get("id") or "", " ".join(tag.get("class") or [])]
     )
     return bool(CHROME_TOKEN_RE.search(ident))
+
+
+def _remove_review_sections(soup) -> None:
+    for heading in list(soup.find_all(re.compile(r"^h[2-6]$"))):
+        if getattr(heading, "attrs", None) is None:
+            continue  # inside an already-removed section
+        if not REVIEW_HEADING_RE.search(heading.get_text(" ", strip=True)):
+            continue
+        section = heading.find_parent("section")
+        if section is not None and getattr(section, "attrs", None) is not None:
+            section.decompose()
+            continue
+        block = heading.parent
+        if block is None or block.name in ("main", "body", "section", "article"):
+            block = heading
+        siblings = [block] + [
+            sib for sib in block.next_siblings if getattr(sib, "name", None)
+        ]
+        for node in siblings:
+            if node is not block:
+                if node.name.startswith("h") or node.find(re.compile(r"^h[1-6]$")):
+                    break
+            if getattr(node, "attrs", None) is not None:
+                node.decompose()
 
 
 def _clean_text(text: str) -> str:
@@ -98,8 +140,11 @@ def extract_page(html: str, url: str) -> dict:
 
     base_url = canonical_url or url
 
-    # Collect links before pruning (nav links excluded by pruning
-    # below if we collect after; crawl wants content links, so
+    # Customer reviews/testimonials are not knowledge content: drop
+    # whole review sections first, then generic chrome below.
+    _remove_review_sections(soup)
+
+    # Collect links after pruning (crawl wants content links, so
     # collect from the cleaned tree).
     # Leaf-first: decomposing a parent detaches its children (attrs
     # become None), so guard for already-detached tags.
