@@ -58,7 +58,7 @@ CHROME_TOKEN_RE = re.compile(
 REVIEW_HEADING_RE = re.compile(
     r"(customer|client)['’]?\s+reviews?"
     r"|testimonials?"
-    r"|what\s+our\s+(customers|clients)\s+say"
+    r"|what\s+our\s+(customers?|clients?)(?:['’]s)?\s+say"
     r"|rated\s+by\s+our\s+(customers|clients)",
     re.IGNORECASE,
 )
@@ -90,7 +90,11 @@ def _remove_review_sections(soup) -> None:
     for heading in list(soup.find_all(re.compile(r"^h[2-6]$"))):
         if getattr(heading, "attrs", None) is None:
             continue  # inside an already-removed section
-        if not REVIEW_HEADING_RE.search(heading.get_text(" ", strip=True)):
+        # Normalize curly apostrophes so "Client’s Say" matches.
+        heading_text = (
+            heading.get_text(" ", strip=True).replace("’", "'").replace("‘", "'")
+        )
+        if not REVIEW_HEADING_RE.search(heading_text):
             continue
         section = heading.find_parent("section")
         if section is not None and getattr(section, "attrs", None) is not None:

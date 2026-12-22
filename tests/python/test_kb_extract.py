@@ -40,7 +40,7 @@ FIXTURE_HTML = """
     </table>
     <img src="/gear.png" alt="Gear photo">
     <section>
-      <h2>What Our Customers Say</h2>
+      <h2>What Our Client’s Say?</h2>
       <div class="testimonials slider">
         <div class="review"><p>REVIEWJUNK absolutely amazing</p>
         <div class="star-rating">5 Star Rating</div></div>
@@ -87,7 +87,7 @@ class TestExtractPage(unittest.TestCase):
         md = self.result["markdown"]
         self.assertNotIn("REVIEWJUNK", md)
         self.assertNotIn("CLASSREVIEWJUNK", md)
-        self.assertNotIn("What Our Customers Say", md)
+        self.assertNotIn("What Our Client", md)
         self.assertNotIn("5 Star Rating", md)
         # Content around the review section survives.
         self.assertIn("After reviews content stays.", md)
