@@ -13,6 +13,29 @@ import {
 } from '@/lib/flows/meta-send'
 import { sendTypingIndicator } from '@/lib/whatsapp/meta-api'
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit'
+import { phonesMatch } from '@/lib/whatsapp/phone-utils'
+
+/** int4 max — passed to claim_ai_reply_slot for exempt numbers. */
+export const AI_AUTO_REPLY_UNLIMITED_MAX = 2147483647
+
+/**
+ * Per-recipient cap exemption: phone numbers listed in
+ * AI_AUTO_REPLY_UNLIMITED_PHONES (comma-separated, any format)
+ * bypass the per-conversation reply cap entirely. Operator-set
+ * server env only — never user/account-controlled input. Default
+ * (unset/empty) exempts nobody.
+ */
+export function isAutoReplyCapExempt(
+  phone: string | null | undefined,
+  allowlist: string | undefined = process.env.AI_AUTO_REPLY_UNLIMITED_PHONES,
+): boolean {
+  if (!phone || !allowlist) return false
+  return allowlist
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .some((entry) => phonesMatch(phone, entry))
+}
 
 interface DispatchArgs {
   /** Tenancy key — drives config, contact, and whatsapp_config lookups. */
@@ -89,9 +112,20 @@ export async function dispatchInboundToAiReply(
     if (convErr || !conv) return
     if (conv.assigned_agent_id) return // a human owns this thread
     if (conv.ai_autoreply_disabled) return // handed off / turned off here
+    // Per-recipient exemption (operator allowlist): listed numbers
+    // get an effectively unlimited reply budget on this thread.
+    const { data: contact } = await db
+      .from('contacts')
+      .select('phone')
+      .eq('id', contactId)
+      .eq('account_id', accountId)
+      .maybeSingle()
+    const effectiveMax = isAutoReplyCapExempt(contact?.phone)
+      ? AI_AUTO_REPLY_UNLIMITED_MAX
+      : config.autoReplyMaxPerConversation
     // Cheap early-out; the authoritative cap check is the atomic claim
     // below (this read can race a concurrent inbound).
-    if (conv.ai_reply_count >= config.autoReplyMaxPerConversation) return
+    if (conv.ai_reply_count >= effectiveMax) return
 
     const messages = await buildConversationContext(db, conversationId)
     if (messages.length === 0) return
@@ -200,7 +234,7 @@ export async function dispatchInboundToAiReply(
       'claim_ai_reply_slot',
       {
         conversation_id: conversationId,
-        max_replies: config.autoReplyMaxPerConversation,
+        max_replies: effectiveMax,
       },
     )
     if (claimErr) {

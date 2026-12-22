@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
     updates: [] as { payload: Record<string, unknown>; isNull: string[] }[],
     rpcCalls: [] as { name: string; args: unknown }[],
     latestInbound: [] as { message_id: string }[],
+    contactPhone: '15551230000' as string | null,
   },
 }))
 
@@ -56,6 +57,15 @@ vi.mock('./admin-client', () => ({
         }
         return chain
       }
+      if (table === 'contacts') {
+        const chain = {
+          select: () => chain,
+          eq: () => chain,
+          maybeSingle: () =>
+            Promise.resolve({ data: { phone: h.state.contactPhone }, error: null }),
+        }
+        return chain
+      }
       // conversations
       return {
         select: () => ({
@@ -86,7 +96,11 @@ vi.mock('./admin-client', () => ({
   }),
 }))
 
-import { dispatchInboundToAiReply } from './auto-reply'
+import {
+  AI_AUTO_REPLY_UNLIMITED_MAX,
+  dispatchInboundToAiReply,
+  isAutoReplyCapExempt,
+} from './auto-reply'
 
 const ARGS = {
   accountId: 'acct-1',
@@ -124,6 +138,8 @@ beforeEach(() => {
   h.state.updates = []
   h.state.rpcCalls = []
   h.state.latestInbound = [{ message_id: 'wamid.inbound-1' }]
+  h.state.contactPhone = '15551230000'
+  delete process.env.AI_AUTO_REPLY_UNLIMITED_PHONES
   h.loadAiConfig.mockResolvedValue(aiConfig())
   h.buildConversationContext.mockResolvedValue([{ role: 'user', content: 'hi' }])
   h.retrieveKnowledge.mockResolvedValue([])
@@ -239,12 +255,54 @@ describe('dispatchInboundToAiReply — eligibility gates', () => {
     expect(h.engineSendText).not.toHaveBeenCalled()
   })
 
+  it('bypasses the cap for an allowlisted recipient number', async () => {
+    process.env.AI_AUTO_REPLY_UNLIMITED_PHONES = '+16478064667'
+    h.state.contactPhone = '16478064667'
+    h.state.conv = {
+      assigned_agent_id: null,
+      ai_autoreply_disabled: false,
+      ai_reply_count: 99,
+    }
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.state.rpcCalls).toEqual([
+      {
+        name: 'claim_ai_reply_slot',
+        args: { conversation_id: 'conv-1', max_replies: AI_AUTO_REPLY_UNLIMITED_MAX },
+      },
+    ])
+    expect(h.engineSendText).toHaveBeenCalled()
+  })
+
+  it('does not bypass the cap for a non-allowlisted number', async () => {
+    process.env.AI_AUTO_REPLY_UNLIMITED_PHONES = '+16478064667'
+    h.state.contactPhone = '15551230000'
+    h.state.conv = {
+      assigned_agent_id: null,
+      ai_autoreply_disabled: false,
+      ai_reply_count: 99,
+    }
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.engineSendText).not.toHaveBeenCalled()
+    expect(h.state.rpcCalls).toEqual([])
+  })
+
   it('skips when there is nothing to reply to', async () => {
     h.buildConversationContext.mockResolvedValue([])
     await dispatchInboundToAiReply(ARGS)
     expect(h.generateReply).not.toHaveBeenCalled()
     expect(h.engineSendText).not.toHaveBeenCalled()
     expect(h.sendTypingIndicator).not.toHaveBeenCalled()
+  })
+})
+
+describe('isAutoReplyCapExempt', () => {
+  it('matches across formats and comma-separated lists', () => {
+    expect(isAutoReplyCapExempt('16478064667', '+16478064667')).toBe(true)
+    expect(isAutoReplyCapExempt('+1 647-806-4667', '15551230000, +16478064667')).toBe(true)
+    expect(isAutoReplyCapExempt('15551230000', '+16478064667')).toBe(false)
+    expect(isAutoReplyCapExempt('16478064667', '')).toBe(false)
+    expect(isAutoReplyCapExempt('16478064667', undefined)).toBe(false)
+    expect(isAutoReplyCapExempt(null, '+16478064667')).toBe(false)
   })
 })
 
