@@ -36,6 +36,8 @@ const h = vi.hoisted(() => ({
     contactByWaUserId: null as Record<string, unknown> | null,
     /** Rows inserted into `contacts`. */
     contactInserts: [] as Record<string, unknown>[],
+    /** Conversation ids deleted via the clear-text demo command. */
+    conversationDeletes: [] as string[],
     /** Patches applied to an existing `contacts` row. */
     contactUpdates: [] as Record<string, unknown>[],
     whatsappConfigLookups: [] as { columns: string; value: unknown }[],
@@ -99,6 +101,17 @@ vi.mock('@supabase/supabase-js', () => ({
         case 'conversations':
           // findOrCreateConversation: select().eq().eq().order().limit()
           return {
+            delete: () => ({
+              eq: (_column: string, value: unknown) => {
+                h.state.conversationDeletes.push(String(value))
+                const chain = {
+                  eq: () => chain,
+                  then: (resolve: (r: { error: null }) => unknown) =>
+                    resolve({ error: null }),
+                }
+                return chain
+              },
+            }),
             select: () => ({
               eq: () => ({
                 eq: () => ({
@@ -453,6 +466,8 @@ beforeEach(() => {
   h.state.recipientUpdates = []
   h.state.webhookLandings = []
   h.state.webhookUpdates = []
+  h.state.conversationDeletes = []
+  delete process.env.AI_AUTO_REPLY_UNLIMITED_PHONES
   mockFindExistingContact.mockResolvedValue({
     id: 'contact-1',
     name: 'Ada',
@@ -513,6 +528,35 @@ describe('inbound webhook: idempotent insert (#367)', () => {
     expect(h.runAutomationsForTrigger).not.toHaveBeenCalled()
     expect(h.dispatchInboundToAiReply).not.toHaveBeenCalled()
     expect(h.dispatchWebhookEvent).not.toHaveBeenCalled()
+  })
+})
+
+describe('inbound webhook: clear-text demo command', () => {
+  it('wipes the conversation and stores nothing for an allowlisted sender', async () => {
+    process.env.AI_AUTO_REPLY_UNLIMITED_PHONES = '+16478064667'
+    try {
+      await runWebhook(
+        { ...TEXT_MESSAGE, id: 'wamid.clear1', from: '16478064667', text: { body: 'Clear text' } },
+        [{ wa_id: '16478064667', profile: { name: 'Ravish' } }],
+      )
+      expect(h.state.conversationDeletes).toEqual(['conv-1'])
+      expect(h.state.upsertCalls).toHaveLength(0)
+      expect(h.dispatchInboundToFlows).not.toHaveBeenCalled()
+      expect(h.runAutomationsForTrigger).not.toHaveBeenCalled()
+    } finally {
+      delete process.env.AI_AUTO_REPLY_UNLIMITED_PHONES
+    }
+  })
+
+  it('treats "clear text" as a normal message from anyone else', async () => {
+    process.env.AI_AUTO_REPLY_UNLIMITED_PHONES = '+16478064667'
+    try {
+      await runWebhook({ ...TEXT_MESSAGE, text: { body: 'clear text' } })
+      expect(h.state.conversationDeletes).toEqual([])
+      expect(h.state.upsertCalls).toHaveLength(1)
+    } finally {
+      delete process.env.AI_AUTO_REPLY_UNLIMITED_PHONES
+    }
   })
 })
 

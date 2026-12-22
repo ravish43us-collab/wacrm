@@ -30,6 +30,10 @@ import { isSignedByAccountApp } from '@/lib/whatsapp/app-binding'
 import { resumeAwaitingReply, runAutomationsForTrigger } from '@/lib/automations/engine'
 import { dispatchInboundToFlows } from '@/lib/flows/engine'
 import { dispatchInboundToAiReply } from '@/lib/ai/auto-reply'
+import {
+  isAutoReplyCapExempt,
+  isClearTextCommand,
+} from '@/lib/ai/recipient-allowlist'
 import { dispatchWebhookEvent } from '@/lib/webhooks/deliver'
 import {
   applyBroadcastRecipientStatus,
@@ -524,6 +528,30 @@ async function processMessage(
   )
   if (!convResult) return
   const conversation = convResult.conversation
+
+  // Demo reset: an allowlisted sender texting exactly "clear text"
+  // wipes their own server-side thread (messages cascade; AI memory
+  // and reply count go with it) so the next demo starts fresh. The
+  // command message itself is never stored, and no flow/automation/
+  // AI reply runs for it. Contact row is kept. Non-allowlisted
+  // senders get normal message handling.
+  if (
+    message.type === 'text' &&
+    isClearTextCommand(message.text?.body) &&
+    isAutoReplyCapExempt(identity.phone)
+  ) {
+    const { error: clearError } = await supabaseAdmin()
+      .from('conversations')
+      .delete()
+      .eq('id', conversation.id)
+      .eq('account_id', accountId)
+    if (clearError) {
+      console.error('[webhook] clear-text command failed:', clearError)
+      return
+    }
+    console.info('[webhook] clear-text command wiped conversation', conversation.id)
+    return
+  }
 
   // Emit conversation.created as soon as the thread is opened — BEFORE
   // the reaction short-circuit below — so a conversation first opened by

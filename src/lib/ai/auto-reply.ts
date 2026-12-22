@@ -13,29 +13,12 @@ import {
 } from '@/lib/flows/meta-send'
 import { sendTypingIndicator } from '@/lib/whatsapp/meta-api'
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit'
-import { phonesMatch } from '@/lib/whatsapp/phone-utils'
+import {
+  AI_AUTO_REPLY_UNLIMITED_MAX,
+  isAutoReplyCapExempt,
+} from './recipient-allowlist'
 
-/** int4 max — passed to claim_ai_reply_slot for exempt numbers. */
-export const AI_AUTO_REPLY_UNLIMITED_MAX = 2147483647
-
-/**
- * Per-recipient cap exemption: phone numbers listed in
- * AI_AUTO_REPLY_UNLIMITED_PHONES (comma-separated, any format)
- * bypass the per-conversation reply cap entirely. Operator-set
- * server env only — never user/account-controlled input. Default
- * (unset/empty) exempts nobody.
- */
-export function isAutoReplyCapExempt(
-  phone: string | null | undefined,
-  allowlist: string | undefined = process.env.AI_AUTO_REPLY_UNLIMITED_PHONES,
-): boolean {
-  if (!phone || !allowlist) return false
-  return allowlist
-    .split(',')
-    .map((entry) => entry.trim())
-    .filter(Boolean)
-    .some((entry) => phonesMatch(phone, entry))
-}
+export { AI_AUTO_REPLY_UNLIMITED_MAX, isAutoReplyCapExempt }
 
 interface DispatchArgs {
   /** Tenancy key — drives config, contact, and whatsapp_config lookups. */
