@@ -24,8 +24,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import Link from 'next/link';
 import { SettingsPanelHead } from './settings-panel-head';
-import { AiKnowledgeCard } from './ai-knowledge';
 import { AI_PROVIDER_DEFAULT_MODEL } from '@/lib/ai/defaults';
 import type { AiProvider } from '@/lib/ai/types';
 import type { AccountMember } from '@/types';
@@ -54,6 +54,7 @@ export function AiConfig() {
   const { accountId, accountRole, profileLoading } = useAuth();
   const canEdit = accountRole ? canEditSettings(accountRole) : false;
   const t = useTranslations('Settings.aiConfig');
+  const tk = useTranslations('Settings.aiKnowledge');
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -521,15 +522,13 @@ export function AiConfig() {
           </CardContent>
         </Card>
 
-        <AiKnowledgeCard
-          accountId={accountId}
-          canEdit={canEdit}
-          hasEmbeddingsKey={
-            embeddingsKeyEdited
-              ? embeddingsKey.trim().length > 0
-              : hasStoredEmbeddingsKey
-          }
-        />
+        <p className="text-sm text-muted-foreground">
+          {tk('movedBefore')}
+          <Link href="/knowledge" className="font-medium text-primary hover:underline">
+            {tk('movedLink')}
+          </Link>
+          {tk('movedAfter')}
+        </p>
 
         <div className="flex items-center justify-between">
           {configured ? (

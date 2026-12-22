@@ -1,0 +1,5 @@
+# Python deps for the Vercel Python function in api/kb_extract.py
+# (knowledge-base HTML -> Markdown extraction). Pinned; Vercel's
+# Python runtime (3.12 default) installs from this file.
+beautifulsoup4==4.12.3
+markdownify==0.14.1

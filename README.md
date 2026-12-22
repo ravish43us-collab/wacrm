@@ -193,6 +193,9 @@ Key pages:
   trace id to quote to Meta support
 - [Several WABAs on one deployment](./docs/multi-waba.md) — one Meta
   App or several; how `META_APP_SECRET` takes a comma-separated list
+- [Knowledge-base website import](./docs/kb-website-import.md) —
+  scan a site or upload Markdown into the AI knowledge base; the
+  `KB_EXTRACT_SECRET` env var, local Python dev setup, and Vercel notes
 - [Rotating the encryption key](./docs/encryption-key-rotation.md) —
   add a newer key with `ENCRYPTION_KEYS`, re-encrypt stored secrets
   with `npm run secrets:reencrypt`, then retire the old key

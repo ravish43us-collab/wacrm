@@ -22,7 +22,7 @@ export async function GET() {
     const { supabase, accountId } = await getCurrentAccount()
     const { data, error } = await supabase
       .from('ai_knowledge_documents')
-      .select('id, title, updated_at')
+      .select('id, title, source_type, source_url, content, created_at, updated_at')
       .eq('account_id', accountId)
       .order('updated_at', { ascending: false })
     if (error) {
@@ -32,7 +32,14 @@ export async function GET() {
         { status: 500 },
       )
     }
-    return NextResponse.json({ documents: data ?? [] })
+    // Char count for the list rows without shipping every body.
+    const documents = (data ?? []).map(
+      (row: { content?: string | null; [key: string]: unknown }) => {
+        const { content, ...rest } = row
+        return { ...rest, char_count: content?.length ?? 0 }
+      },
+    )
+    return NextResponse.json({ documents })
   } catch (err) {
     return toErrorResponse(err)
   }
