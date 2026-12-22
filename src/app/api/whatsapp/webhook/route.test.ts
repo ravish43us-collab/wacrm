@@ -45,6 +45,10 @@ const h = vi.hoisted(() => ({
     broadcastRecipient: null as { id: string; status: string } | null,
     /** Patches applied to that broadcast_recipients row. */
     recipientUpdates: [] as Record<string, unknown>[],
+    /** dedupe_keys landed in webhook_inbox (migration 072). */
+    webhookLandings: [] as string[],
+    /** Status updates applied to webhook_inbox rows. */
+    webhookUpdates: [] as { patch: Record<string, unknown>; id: unknown }[],
   },
 }))
 
@@ -230,6 +234,48 @@ vi.mock('@supabase/supabase-js', () => ({
               }
             },
           }
+        case 'webhook_inbox':
+          // Landing table (migration 072): insert().select().single()
+          // resolves the new row, or a 23505 unique violation when
+          // Meta retries a byte-identical payload.
+          return {
+            select: () => ({
+              eq: (_column: string, value: unknown) => ({
+                maybeSingle: () =>
+                  Promise.resolve({
+                    data: h.state.webhookLandings.includes(String(value))
+                      ? { id: 'inbox-1', status: 'processed', attempts: 1 }
+                      : null,
+                    error: null,
+                  }),
+              }),
+            }),
+            insert: (row: Record<string, unknown>) => ({
+              select: () => ({
+                single: () => {
+                  if (h.state.webhookLandings.includes(String(row.dedupe_key))) {
+                    return Promise.resolve({
+                      data: null,
+                      error: { code: '23505', message: 'duplicate key value' },
+                    })
+                  }
+                  h.state.webhookLandings.push(String(row.dedupe_key))
+                  return Promise.resolve({ data: { id: 'inbox-1' }, error: null })
+                },
+              }),
+            }),
+            update: (patch: Record<string, unknown>) => {
+              const chain: Record<string, unknown> = {
+                eq: (_column: string, value: unknown) => {
+                  h.state.webhookUpdates.push({ patch, id: value })
+                  return chain
+                },
+                then: (resolve: (r: { error: null }) => unknown) =>
+                  resolve({ error: null }),
+              }
+              return chain
+            },
+          }
         default:
           throw new Error(`unexpected table: ${table}`)
       }
@@ -405,6 +451,8 @@ beforeEach(() => {
   h.state.configUpdates = []
   h.state.broadcastRecipient = null
   h.state.recipientUpdates = []
+  h.state.webhookLandings = []
+  h.state.webhookUpdates = []
   mockFindExistingContact.mockResolvedValue({
     id: 'contact-1',
     name: 'Ada',

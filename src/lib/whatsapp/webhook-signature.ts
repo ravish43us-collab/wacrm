@@ -54,6 +54,8 @@ function signatureMatches(rawBody: string, signatureHeader: string, secret: stri
 export interface WebhookSigner {
   secret: string
   hasOtherApps: boolean
+  /** Index of `secret` in the deduplicated META_APP_SECRET list. */
+  index?: number
 }
 
 export function verifyMetaWebhookSignature(
@@ -78,11 +80,30 @@ export function verifyMetaWebhookSignature(
   // proportional to the number of configured apps (public knowledge
   // from the operator's point of view), not to the secret contents.
   let signingSecret: string | null = null
-  for (const secret of secrets) {
-    if (signatureMatches(rawBody, signatureHeader, secret)) signingSecret = secret
+  let signingIndex = -1
+  for (let i = 0; i < secrets.length; i++) {
+    if (signatureMatches(rawBody, signatureHeader, secrets[i])) {
+      signingSecret = secrets[i]
+      signingIndex = i
+    }
   }
   if (signingSecret === null) return null
-  return { secret: signingSecret, hasOtherApps: secrets.length > 1 }
+  return { secret: signingSecret, hasOtherApps: secrets.length > 1, index: signingIndex }
+}
+
+/**
+ * Reconstruct the signer that matched at receipt time, from its
+ * index in the (deduplicated) configured secret list. Used by the
+ * webhook-inbox drain, which replays landed payloads after the
+ * fact. Returns null when the secret list no longer has that entry
+ * (secret rotated away) — the caller marks the row failed rather
+ * than processing it unsigned.
+ */
+export function signerFromIndex(index: number, hasOtherApps: boolean): WebhookSigner | null {
+  const secrets = [...new Set(parseAppSecrets(process.env.META_APP_SECRET))]
+  const secret = secrets[index]
+  if (!secret) return null
+  return { secret, hasOtherApps, index }
 }
 
 export function verifyTokenMatches(stored: string, presented: string): boolean {

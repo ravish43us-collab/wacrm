@@ -35,8 +35,24 @@ function makeQuery(table: string) {
       return query
     },
     insert: (row: Row) => {
-      rows.push(row)
-      return Promise.resolve({ error: null })
+      // Support insert().select().single() (webhook landing) while
+      // staying awaitable as a bare insert for older call sites.
+      const duplicate =
+        table === 'webhook_inbox' && rows.some((r) => r.dedupe_key === row.dedupe_key)
+      if (!duplicate) rows.push(row)
+      const duplicateError = { code: '23505', message: 'duplicate key value' }
+      return {
+        select: () => ({
+          single: () =>
+            Promise.resolve(
+              duplicate
+                ? { data: null, error: duplicateError }
+                : { data: { id: `row-${rows.length}`, ...row }, error: null },
+            ),
+        }),
+        then: (resolve: (r: unknown) => unknown) =>
+          Promise.resolve({ error: duplicate ? duplicateError : null }).then(resolve),
+      }
     },
     eq: (column: string, value: unknown) =>
       addFilter(column, (row) => readColumn(row, column) === value),
@@ -44,6 +60,10 @@ function makeQuery(table: string) {
       addFilter(column, (row) => (readColumn(row, column) ?? null) === value),
     in: (column: string, values: unknown[]) =>
       addFilter(column, (row) => values.includes(readColumn(row, column))),
+    maybeSingle: () => {
+      const matched = rows.filter((row) => filters.every((f) => f(row)))
+      return Promise.resolve({ data: matched[0] ?? null, error: null })
+    },
     then: (resolve: (result: { data: Row[]; error: null }) => unknown) => {
       const matched = rows.filter((row) => filters.every((f) => f(row)))
       if (patch) for (const row of matched) Object.assign(row, patch)

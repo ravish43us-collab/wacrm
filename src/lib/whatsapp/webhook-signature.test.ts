@@ -82,6 +82,7 @@ describe("verifyMetaWebhookSignature", () => {
       expect(verifyMetaWebhookSignature(body, signedHeader(body, SECOND))).toEqual({
         secret: SECOND,
         hasOtherApps: true,
+        index: 1,
       });
     });
 
@@ -91,6 +92,7 @@ describe("verifyMetaWebhookSignature", () => {
       expect(verifyMetaWebhookSignature(body, signedHeader(body))).toEqual({
         secret: SECRET,
         hasOtherApps: false,
+        index: 0,
       });
     });
 

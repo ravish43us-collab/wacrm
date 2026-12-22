@@ -8,6 +8,7 @@ import {
   resumePendingExecution,
 } from '@/lib/automations/engine'
 import type { AutomationContext } from '@/lib/automations/engine'
+import { drainWebhookInbox } from '@/lib/whatsapp/webhook-inbox'
 
 /**
  * Drain due `automation_pending_executions` rows. Meant to be hit
@@ -41,6 +42,17 @@ export async function GET(request: Request) {
   const expired = await expireAwaitingReplies()
   const requeued = await requeueStalledExecutions()
 
+  // Replay any WhatsApp webhook payloads whose fast-path processing
+  // crashed after landing (migration 072). Best-effort: a drain
+  // failure must not block the automations drain below.
+  let webhookInbox: Awaited<ReturnType<typeof drainWebhookInbox>> | { error: string }
+  try {
+    webhookInbox = await drainWebhookInbox(supabaseAdmin())
+  } catch (err) {
+    console.error('[cron] webhook inbox drain failed:', err)
+    webhookInbox = { error: err instanceof Error ? err.message : 'drain failed' }
+  }
+
   const admin = supabaseAdmin()
   const { data: due, error } = await admin
     .from('automation_pending_executions')
@@ -51,7 +63,7 @@ export async function GET(request: Request) {
     .limit(50)
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-  if (!due || due.length === 0) return NextResponse.json({ processed: 0, expired, requeued })
+  if (!due || due.length === 0) return NextResponse.json({ processed: 0, expired, requeued, webhook_inbox: webhookInbox })
 
   let processed = 0
   for (const row of due) {
@@ -75,5 +87,5 @@ export async function GET(request: Request) {
     processed++
   }
 
-  return NextResponse.json({ processed, expired, requeued })
+  return NextResponse.json({ processed, expired, requeued, webhook_inbox: webhookInbox })
 }
