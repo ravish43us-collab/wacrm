@@ -12,6 +12,7 @@ import {
   loadAccountMetaCredentials,
 } from '@/lib/flows/meta-send'
 import { sendTypingIndicator } from '@/lib/whatsapp/meta-api'
+import { VM_HANDOFF_LINE, attachVmFollowUps } from '@/lib/whatsapp/vm-welcome'
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit'
 import {
   AI_AUTO_REPLY_UNLIMITED_MAX,
@@ -181,6 +182,24 @@ export async function dispatchInboundToAiReply(
       // and (c) leave a short internal note so whoever picks it up has
       // context. Assigning fires the `on_conversation_assigned` trigger,
       // which notifies the agent.
+      // Kill the silent handoff: the customer always receives one
+      // line BEFORE the bot pauses — silence is a bug, never a state.
+      // Best-effort: a failed send must never block the pause/assign.
+      try {
+        await engineSendText({
+          accountId,
+          userId: configOwnerUserId,
+          conversationId,
+          contactId,
+          text: VM_HANDOFF_LINE,
+          aiGenerated: true,
+        })
+      } catch (sendErr) {
+        console.warn(
+          '[ai auto-reply] handoff line send failed (pausing anyway):',
+          sendErr,
+        )
+      }
       const summary = buildHandoffSummary({
         messages,
         replyCount: conv.ai_reply_count ?? 0,
@@ -237,6 +256,18 @@ export async function dispatchInboundToAiReply(
       contactId,
       text,
       aiGenerated: true,
+    })
+
+    // Predicted follow-up buttons on known topics (≤3 buttons,
+    // labels ≤20 chars, never the topic just answered). Inside the
+    // 24h window by construction; unknown topics send nothing more.
+    // Best-effort inside the module — never throws.
+    await attachVmFollowUps({
+      accountId,
+      userId: configOwnerUserId,
+      conversationId,
+      contactId,
+      inboundText: latestUserMessage(messages),
     })
   } catch (err) {
     console.error('[ai auto-reply] dispatch failed:', err)

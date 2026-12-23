@@ -31,6 +31,12 @@ import { resumeAwaitingReply, runAutomationsForTrigger } from '@/lib/automations
 import { dispatchInboundToFlows } from '@/lib/flows/engine'
 import { dispatchInboundToAiReply } from '@/lib/ai/auto-reply'
 import {
+  handleVmInteractiveReply,
+  isVmGreetingOrIdentity,
+  isVmInteractiveId,
+  sendVmWelcome,
+} from '@/lib/whatsapp/vm-welcome'
+import {
   isAutoReplyCapExempt,
   isClearTextCommand,
 } from '@/lib/ai/recipient-allowlist'
@@ -725,6 +731,44 @@ async function processMessage(
   await flagBroadcastReplyIfAny(accountId, contactRecord.id)
 
   // ============================================================
+  // Vaikunth Moksha welcome buttons (fork-specific).
+  //
+  // Deterministic handling for what a configured Flow cannot
+  // guarantee: the FIRST message in a conversation and any
+  // greeting/identity message ("hi", "Is this VMoksha?") get the
+  // welcome buttons; taps on those buttons route to canned
+  // grounded answers (or the coordinator pause). Runs before the
+  // Flow dispatch so a keyword welcome flow cannot hijack a
+  // greeting into the wrong menu, and consumes the message the
+  // same way a flow would (content triggers + AI suppressed;
+  // relationship triggers below, e.g. first_inbound_message,
+  // still fire). Handlers never throw and stand down on
+  // human-owned threads.
+  // ============================================================
+  const vmInboundText = contentText ?? message.text?.body ?? ''
+  let vmHandled = false
+  if (interactiveReplyId && isVmInteractiveId(interactiveReplyId)) {
+    vmHandled = await handleVmInteractiveReply({
+      accountId,
+      userId: configOwnerUserId,
+      conversationId: conversation.id,
+      contactId: contactRecord.id,
+      replyId: interactiveReplyId,
+    })
+  } else if (
+    !interactiveReplyId &&
+    vmInboundText.trim() &&
+    (isFirstInboundMessage || isVmGreetingOrIdentity(vmInboundText))
+  ) {
+    vmHandled = await sendVmWelcome({
+      accountId,
+      userId: configOwnerUserId,
+      conversationId: conversation.id,
+      contactId: contactRecord.id,
+    })
+  }
+
+  // ============================================================
   // Flow runner dispatch.
   //
   // If the runner consumes the message (it either advanced an active
@@ -743,7 +787,9 @@ async function processMessage(
   // no active flows take the runner's early-exit "no_match" path
   // basically for free (one indexed SELECT for the active run).
   // ============================================================
-  const flowResult = await dispatchInboundToFlows({
+  const flowResult = vmHandled
+    ? null
+    : await dispatchInboundToFlows({
     accountId,
     userId: configOwnerUserId,
     contactId: contactRecord.id,
@@ -763,7 +809,7 @@ async function processMessage(
           },
     isFirstInboundMessage,
   })
-  const flowConsumed = flowResult.consumed
+  const flowConsumed = vmHandled || (flowResult?.consumed ?? false)
 
   // Fire any automations that react to this webhook event. All dispatches
   // run here (not earlier) so the contact, conversation, and inbound
