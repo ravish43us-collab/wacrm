@@ -30,7 +30,39 @@ import type { InteractiveButton, InteractiveListSection } from './interactive'
 /** The one line a customer always receives before the bot pauses for
  *  a human — on AI handoff and on tapping "Talk to coordinator". */
 export const VM_HANDOFF_LINE =
-  'Thank you for writing to Vaikunth Moksha. A coordinator will reply here shortly. If this is urgent, please call us.'
+  'Thank you for writing to Vaikunth Moksha. A coordinator will reply here shortly. Please tell us your city here and we will coordinate everything on this chat.'
+
+/**
+ * Official coordinator phone (call/WhatsApp), display-ready, from
+ * VM_COORDINATOR_PHONE (Vercel env). Empty when unset — no number is
+ * ever invented. Same env-config pattern as the AI recipient
+ * allowlist (lib/ai/recipient-allowlist.ts).
+ */
+export function vmCoordinatorPhone(): string {
+  return (process.env.VM_COORDINATOR_PHONE || '').trim()
+}
+
+/**
+ * The line sent the moment the bot pauses for a human. Only invites
+ * a call when a real number is configured; otherwise it keeps the
+ * customer on this chat (the old copy ended with "please call us"
+ * while publishing no number — a guaranteed dead-end).
+ */
+export function vmHandoffLine(): string {
+  const phone = vmCoordinatorPhone()
+  return phone
+    ? `Thank you for writing to Vaikunth Moksha. A coordinator will reply here shortly. If this is urgent, please call us at ${phone}.`
+    : VM_HANDOFF_LINE
+}
+
+/** Canned answer when the customer asks for the number meanwhile. */
+export function vmContactAnswer(): string {
+  const phone = vmCoordinatorPhone()
+  if (phone) {
+    return `You can call or WhatsApp us at ${phone}. A coordinator will also reply here shortly.`
+  }
+  return "I'm sorry — we don't have a phone number to share yet. A coordinator will reply here shortly; please tell us your city here and we will coordinate everything on this chat."
+}
 
 export const VM_WELCOME_TEXT =
   'Namaste, yes — this is Vaikunth Moksha. We arrange antim sanskar and final rites across Delhi NCR. How can we help?'
@@ -299,7 +331,7 @@ export async function handleVmInteractiveReply(
           userId: args.userId,
           conversationId: args.conversationId,
           contactId: args.contactId,
-          text: VM_HANDOFF_LINE,
+          text: vmHandoffLine(),
         })
       } catch (err) {
         console.warn('[vm-welcome] coordinator line send failed:', err)
@@ -370,6 +402,192 @@ export async function handleVmInteractiveReply(
     return true
   } catch (err) {
     console.warn('[vm-welcome] interactive reply handling failed:', err)
+    return false
+  }
+}
+
+/**
+ * "What's the number?" — the customer asking HOW to reach a human,
+ * as opposed to asking TO be reached ("please call me"), which the
+ * normal handoff copy already promises. Number-word anchored so
+ * unrelated "number of people in the family" style messages don't
+ * match loosely.
+ */
+export function isVmContactIntent(text: string): boolean {
+  const s = String(text || '').toLowerCase().trim()
+  if (
+    /(what('s| is| is your)?[^?.]*\bnumber\b|your (phone )?number|phone number|contact number|number kya|number chahiye|give me (your |the )?number|share (your |the )?number|call you at|reach you|नंबर क्या|आपका नंबर|फोन नंबर|संपर्क नंबर|नंबर दीजिए|नंबर चाहिए)/.test(
+      s,
+    )
+  ) {
+    return true
+  }
+  return /\bnumber\s*\??$/.test(s)
+}
+
+export type VmShadowAction =
+  | 'contact'
+  | 'greeting'
+  | 'prices'
+  | 'documents'
+  | 'urgent-ack'
+  | 'flag-only'
+
+/** Decide what (if anything) the post-handoff shadow responder may
+ *  answer. Whitelist only — everything else is flag-only. */
+export function vmShadowAction(text: string): VmShadowAction {
+  if (isVmContactIntent(text)) return 'contact'
+  if (isVmGreetingOrIdentity(text)) return 'greeting'
+  const topic = vmTopicForText(text)
+  if (topic === 'prices') return 'prices'
+  if (topic === 'documents') return 'documents'
+  if (topic === 'urgent') return 'urgent-ack'
+  return 'flag-only'
+}
+
+/** Pure summary builder for the living handoff flag: keeps the
+ *  original reason line, prefix-flags it once, appends timestamped
+ *  customer asks, and trims oldest entries past ~1200 chars. */
+export function vmAppendedSummary(
+  existing: string | null | undefined,
+  customerText: string,
+  date: Date,
+): string {
+  const time = date.toLocaleTimeString('en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+  const clean = String(customerText || '').replace(/\s+/g, ' ').trim().slice(0, 120)
+  const existingLines = String(existing || '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+  let base = existingLines[0] || 'Customer awaiting a coordinator.'
+  if (!base.startsWith('🔴')) base = `🔴 Awaiting coordinator — ${base}`
+  const lines = [base, ...existingLines.slice(1), `${time} Customer: ${clean}`]
+  while (lines.length > 2 && lines.join('\n').length > 1200) {
+    lines.splice(1, 1)
+  }
+  return lines.join('\n')
+}
+
+const VM_SHADOW_MAX_ANSWERS = 3
+
+async function appendVmHandoffNote(
+  conversationId: string,
+  currentSummary: string | null | undefined,
+  customerText: string,
+): Promise<void> {
+  const next = vmAppendedSummary(currentSummary, customerText, new Date())
+  await supabaseAdmin()
+    .from('conversations')
+    .update({ ai_handoff_summary: next })
+    .eq('id', conversationId)
+}
+
+/**
+ * Post-handoff shadow responder. While a thread awaits a human
+ * (auto-reply paused) and no human has replied yet:
+ *  - EVERY customer message is appended to the handoff flag summary
+ *    so the owner sees the latest ask in the inbox banner;
+ *  - whitelisted factual follow-ups (contact, greeting, prices,
+ *    documents, urgent ack) still get a grounded canned answer,
+ *    capped at 3 per handoff episode so the bot never talks over
+ *    the incoming human;
+ *  - anything else is flag-only (no bot message).
+ * Once an agent-sent message exists in the thread, this stands
+ * down permanently. Returns true when the message was handled
+ * (answered or flag-only) while pending. Never throws.
+ */
+export async function handleVmPostHandoff(
+  args: VmSendArgs & { inboundText: string },
+): Promise<boolean> {
+  try {
+    const db = supabaseAdmin()
+    const { data: conv } = await db
+      .from('conversations')
+      .select('ai_autoreply_disabled, ai_handoff_summary')
+      .eq('id', args.conversationId)
+      .maybeSingle()
+    if (!conv?.ai_autoreply_disabled) return false
+
+    const { data: agentMessages } = await db
+      .from('messages')
+      .select('id')
+      .eq('conversation_id', args.conversationId)
+      .eq('sender_type', 'agent')
+      .limit(1)
+    if (agentMessages && agentMessages.length > 0) return false
+
+    const action = vmShadowAction(args.inboundText)
+
+    try {
+      await appendVmHandoffNote(
+        args.conversationId,
+        conv.ai_handoff_summary,
+        args.inboundText,
+      )
+    } catch (err) {
+      console.warn('[vm-welcome] handoff flag update failed:', err)
+    }
+
+    if (action === 'flag-only') return true
+
+    const { count } = await db
+      .from('messages')
+      .select('id', { count: 'exact', head: true })
+      .eq('conversation_id', args.conversationId)
+      .eq('sender_type', 'bot')
+      .ilike('content_text', '%coordinator will reply here shortly%')
+    // 1 = the handoff line itself; shadow answers are capped on top.
+    if ((count ?? 0) >= 1 + VM_SHADOW_MAX_ANSWERS) return true
+
+    const suffix = ' A coordinator will reply here shortly.'
+    if (action === 'contact') {
+      await engineSendText({
+        accountId: args.accountId,
+        userId: args.userId,
+        conversationId: args.conversationId,
+        contactId: args.contactId,
+        text: vmContactAnswer(),
+      })
+    } else if (action === 'greeting') {
+      await engineSendInteractiveButtons({
+        accountId: args.accountId,
+        userId: args.userId,
+        conversationId: args.conversationId,
+        contactId: args.contactId,
+        bodyText: `${VM_WELCOME_TEXT}${suffix}`,
+        buttons: VM_WELCOME_BUTTONS,
+      })
+    } else if (action === 'prices') {
+      await engineSendText({
+        accountId: args.accountId,
+        userId: args.userId,
+        conversationId: args.conversationId,
+        contactId: args.contactId,
+        text: `${VM_PRICES_TEXT}\n\nA coordinator will reply here shortly.`,
+      })
+    } else if (action === 'documents') {
+      await engineSendText({
+        accountId: args.accountId,
+        userId: args.userId,
+        conversationId: args.conversationId,
+        contactId: args.contactId,
+        text: `${VM_ANSWERS.vm_documents.text}${suffix}`,
+      })
+    } else if (action === 'urgent-ack') {
+      await engineSendText({
+        accountId: args.accountId,
+        userId: args.userId,
+        conversationId: args.conversationId,
+        contactId: args.contactId,
+        text: `Thank you for telling us — noted. A coordinator will reply here shortly, and we'll take care of everything from here.`,
+      })
+    }
+    return true
+  } catch (err) {
+    console.warn('[vm-welcome] post-handoff handling failed:', err)
     return false
   }
 }

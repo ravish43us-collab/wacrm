@@ -32,6 +32,7 @@ import { dispatchInboundToFlows } from '@/lib/flows/engine'
 import { dispatchInboundToAiReply } from '@/lib/ai/auto-reply'
 import {
   handleVmInteractiveReply,
+  handleVmPostHandoff,
   isVmGreetingOrIdentity,
   isVmInteractiveId,
   sendVmWelcome,
@@ -889,12 +890,29 @@ async function processMessage(
     }).catch((err) => console.error('[automations] dispatch failed:', err))
   }
 
+  // Post-handoff shadow responder (Vaikunth Moksha). While this
+  // thread awaits a human and no human has replied yet, simple
+  // factual follow-ups ("What's the number?") still get a grounded
+  // canned answer and every message is appended to the handoff
+  // flag so the owner sees the customer's latest ask. Runs only
+  // when no flow/automation already answered; never throws.
+  let vmShadowHandled = false
+  if (!contentConsumed && !interactiveReplyId && inboundText.trim()) {
+    vmShadowHandled = await handleVmPostHandoff({
+      accountId,
+      userId: configOwnerUserId,
+      conversationId: conversation.id,
+      contactId: contactRecord.id,
+      inboundText,
+    })
+  }
+
   // AI auto-reply. Runs only for plain-text inbound the deterministic
   // flow runner did NOT consume (flows win over the LLM), and only when
   // the account has enabled it. Awaited inside `after()` (same reason as
   // the webhook dispatch below); `dispatchInboundToAiReply` owns its
   // eligibility gates + try/catch and never throws.
-  if (!contentConsumed && !interactiveReplyId && inboundText.trim()) {
+  if (!contentConsumed && !vmShadowHandled && !interactiveReplyId && inboundText.trim()) {
     await dispatchInboundToAiReply({
       accountId,
       conversationId: conversation.id,

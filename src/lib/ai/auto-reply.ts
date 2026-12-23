@@ -12,7 +12,7 @@ import {
   loadAccountMetaCredentials,
 } from '@/lib/flows/meta-send'
 import { sendTypingIndicator } from '@/lib/whatsapp/meta-api'
-import { VM_HANDOFF_LINE, attachVmFollowUps } from '@/lib/whatsapp/vm-welcome'
+import { attachVmFollowUps, vmHandoffLine } from '@/lib/whatsapp/vm-welcome'
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit'
 import {
   AI_AUTO_REPLY_UNLIMITED_MAX,
@@ -191,7 +191,7 @@ export async function dispatchInboundToAiReply(
           userId: configOwnerUserId,
           conversationId,
           contactId,
-          text: VM_HANDOFF_LINE,
+          text: vmHandoffLine(),
           aiGenerated: true,
         })
       } catch (sendErr) {
